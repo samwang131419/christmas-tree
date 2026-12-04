@@ -71,7 +71,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div class="badge">CHRISTMAS TREE · v17.6 · b1204d-snap</div>
+<div class="badge">CHRISTMAS TREE · v17.6 · b1204e-fix</div>
 <div class="overlay">
   <h1>Merry Christmas</h1>
   <div class="sub">圣诞快乐</div>
@@ -557,7 +557,7 @@
     // 手在画面里的位置直接带动树转，做一点插值避免抖动
     cam.hx += (cam.tx - cam.hx) * Math.min(1, dt * 14);
     cam.hy += (cam.ty - cam.hy) * Math.min(1, dt * 14);
-    if (!cam.rvfc) camFrame();   // 支持视频帧回调时，识别不走渲染循环
+    if (!cam.rvfc) { try { camFrame(); } catch (err) {} }   // 支持视频帧回调时，识别不走渲染循环
     if (cam.on && cam.ready && !GEST.handSeen) GEST.noHandT += dt;
     updateParticles(dt);
 
@@ -671,7 +671,7 @@
     cam.rvfc = true;
     var step = function () {
       if (!cam.on || !cam.video) { cam.rvfc = false; return; }
-      camFrame();
+      try { camFrame(); } catch (err) { /* 单帧出错不拖垮整条识别链 */ }
       cam.vfcHandle = cam.video.requestVideoFrameCallback(step);
     };
     cam.vfcHandle = v.requestVideoFrameCallback(step);
@@ -811,6 +811,9 @@
       gestTip('没看到手 · 把手放到画面下半部：张开手掌散开，握拳聚拢');
       return;
     }
+
+    var bcx = sxs[best] / bestArea;
+    var bcy = sys[best] / bestArea;
 
     // 手的位置 → 树立刻跟着转（这是最直接的“跟手”反馈）
     cam.tx = Math.max(-1, Math.min(1, (bcx / w - 0.5) * 2));
