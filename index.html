@@ -62,6 +62,7 @@
     width:176px;height:132px;border-radius:12px;
     border:1px solid rgba(160,230,205,.26);background:#050b10;
     opacity:0;transition:opacity .35s;pointer-events:none;
+    display:none;   /* 不显示摄像头画面，只看识别结果文字 */
   }
   .cam-view.on{opacity:.6}
   .cam-tip{
@@ -89,7 +90,7 @@
   <button id="musicBtn" class="cam-btn">🎵 音乐</button>
   <button id="camBtn" class="cam-btn">📷 摄像头</button>
 </div>
-<div id="camTip" class="cam-tip">点「散开」看粒子飞散后收回，也可按空格；开摄像头后把手放到右下预览框的下半区：张开手掌＝散开，握拳＝重新聚成树。</div>
+<div id="camTip" class="cam-tip">点「散开」看粒子飞散后收回，也可按空格；开摄像头后张手＝散开、握拳＝聚成树，识别结果显示在这行。</div>
 <canvas id="camView" class="cam-view" width="176" height="132"></canvas>
 <input id="musicFile" type="file" accept="audio/*" style="display:none">
 
@@ -600,7 +601,6 @@
   var camBtn = document.getElementById('camBtn');
   var camView = document.getElementById('camView');
   var camTip = document.getElementById('camTip');
-  var camPrevCtx = camView ? camView.getContext('2d') : null;
 
   (function camInit() {
     var c = document.createElement('canvas');
@@ -640,10 +640,9 @@
       return v.play().then(function () {
         cam.on = true;
         cam.ready = true;
-        camView.classList.add('on');
         camBtn.textContent = '⏹ 关闭摄像头';
         camBtn.classList.add('active');
-        camTip.textContent = '把手举到右下预览框的下半区：张开手掌 → 树散开，握拳 → 重新聚成树。先各做一次让它记住你的量程。';
+        camTip.textContent = '把手举到镜头前（画面下半部）：张开手掌 → 树散开，握拳 → 重新聚成树。识别状态会显示在这行文字里。';
       });
     }).catch(function (e) {
       var n = (e && e.name) ? e.name : 'error';
@@ -663,7 +662,6 @@
       if (cam.video.parentNode) cam.video.parentNode.removeChild(cam.video);
       cam.video = null;
     }
-    camView.classList.remove('on');
     camBtn.textContent = '📷 摄像头';
     camBtn.classList.remove('active');
     camTip.textContent = '摄像头已关闭。';
@@ -675,27 +673,11 @@
     });
   }
 
-  function drawPreview(cxN, cyN) {
-    var vw = camView.width, vh = camView.height;
-    camPrevCtx.clearRect(0, 0, vw, vh);
-    camPrevCtx.drawImage(cam.buf, 0, 0, vw, vh);
-    camPrevCtx.strokeStyle = 'rgba(120,255,205,.26)';
-    camPrevCtx.lineWidth = 1;
-    camPrevCtx.strokeRect(0.5, Math.floor(GEST.roiTop * vh) + 0.5, vw - 1,
-                          Math.floor(vh * (1 - GEST.roiTop)) - 1);
-    if (cxN) {
-      camPrevCtx.fillStyle = 'rgba(255,206,120,.95)';
-      camPrevCtx.beginPath();
-      camPrevCtx.arc(cxN * vw, cyN * vh, 3, 0, Math.PI * 2);
-      camPrevCtx.fill();
-    }
-    camPrevCtx.fillStyle = 'rgba(205,255,238,.95)';
-    camPrevCtx.font = '10px ui-monospace, Menlo, Consolas, monospace';
-    var label = !GEST.handSeen ? '无手'
-      : GEST.range <= 0.20 ? '校准中'
-      : GEST.state === 'open' ? '张开→散开'
-      : GEST.state === 'fist' ? '握拳→聚拢' : '…';
-    camPrevCtx.fillText(label + ' ' + (GEST.handSeen ? GEST.score.toFixed(2) : '--'), 6, vh - 6);
+  var gestTipLast = '';
+  function gestTip(text) {
+    if (!camTip || text === gestTipLast) return;
+    gestTipLast = text;
+    camTip.textContent = text;
   }
 
   function camFrame() {
@@ -795,7 +777,7 @@
 
     if (!best) {
       GEST.cand = null;
-      if (camPrevCtx) drawPreview(0, 0);
+      gestTip('没看到手 · 把手放到画面下半部：张开手掌散开，握拳聚拢');
       return;
     }
 
@@ -837,7 +819,10 @@
     }
 
     GEST.noHandT = 0;
-    if (camPrevCtx) drawPreview(cxN, cyN);
+    var gName = GEST.range <= 0.20 ? '校准中'
+      : GEST.state === 'open' ? '张开 → 散开'
+      : GEST.state === 'fist' ? '握拳 → 聚拢' : '待判定';
+    gestTip('识别：' + gName + '（' + score.toFixed(2) + '）· 张开手掌散开，握拳聚拢');
   }
 
   /* -------- 音乐：Web Audio 合成铃铛版 Jingle Bells -------- */
