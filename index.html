@@ -71,7 +71,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div class="badge">CHRISTMAS TREE · v17.6 · b1204f-lowlat</div>
+<div class="badge">CHRISTMAS TREE · v17.6 · b1204g-rot360</div>
 <div class="overlay">
   <h1>Merry Christmas</h1>
   <div class="sub">圣诞快乐</div>
@@ -82,7 +82,7 @@
   <button id="musicBtn" class="cam-btn">🎵 音乐</button>
   <button id="camBtn" class="cam-btn">📷 摄像头</button>
 </div>
-<div id="camTip" class="cam-tip">点「散开」看粒子飞散后收回，也可按空格；开摄像头后张手＝散开、握拳＝聚成树，识别结果显示在这行。</div>
+<div id="camTip" class="cam-tip">点「散开」看粒子飞散后收回，也可按空格；开摄像头后张手＝散开、握拳＝聚成树，左右挥手可以让树转满 360°，识别结果显示在这行。</div>
 <input id="musicFile" type="file" accept="audio/*" style="display:none">
 
 <script>
@@ -111,6 +111,8 @@
   var pts = [], stars = [], flakes = [];
 
   var rot = 0, lastT = 0;
+  var spinAng = 0;            // 手势累加的旋转角（可无限累加，转满 360°）
+  var SPIN = { prev: null };  // 上一帧手在画面里的横向位置
   var tiltX = 0, tiltY = 0, tiltTargetX = 0, tiltTargetY = 0;
 
   /* -------- 软光点精灵（预渲染，避免逐帧画圆） -------- */
@@ -501,7 +503,7 @@
     ctx.restore();
 
     // 投影 + 深度排序
-    var ang = rot + cam.hx * 0.55;
+    var ang = rot + spinAng;
     var tl = tiltY + cam.hy * 0.18;
     var cosA = Math.cos(ang), sinA = Math.sin(ang);
     var cosT = Math.cos(tl), sinT = Math.sin(tl);
@@ -567,9 +569,21 @@
     lastT = t;
 
     rot += dt * (0.34 + cam.motion * 6);
-    // 手在画面里的位置直接带动树转，做一点插值避免抖动
+    // 手在画面里的上下位置轻微带动俯仰，做一点插值避免抖动
     cam.hx += (cam.tx - cam.hx) * Math.min(1, dt * 14);
     cam.hy += (cam.ty - cam.hy) * Math.min(1, dt * 14);
+
+    // 手停在画面最左/最右：持续往那个方向转，可以一圈圈连转
+    if (cam.on && cam.ready && GEST.handSeen) {
+      var edge = Math.abs(cam.tx);
+      if (edge > 0.70) {
+        var pw = Math.min(1, (edge - 0.70) / 0.30);
+        spinAng += (cam.tx > 0 ? 1 : -1) * pw * 2.6 * dt;   // 最高 2.6 rad/s
+      }
+    } else if (!cam.on) {
+      spinAng *= Math.pow(0.25, dt);   // 关掉摄像头后把偏转慢慢归零
+    }
+
     if (!cam.rvfc) { try { camFrame(); } catch (err) {} }   // 支持视频帧回调时，识别不走渲染循环
     // 看门狗：万一视频帧回调被浏览器节流，150ms 没识别就自己补一次
     if (cam.on && cam.ready && performance.now() - GEST.lastT > 150) {
@@ -670,7 +684,7 @@
         cam.ready = true;
         camBtn.textContent = '⏹ 关闭摄像头';
         camBtn.classList.add('active');
-        camTip.textContent = '把手举到镜头前（画面下半部）：张开手掌 → 树散开，握拳 → 重新聚成树；手左右移动，树会跟着转。';
+        camTip.textContent = '张开手掌 → 树散开，握拳 → 聚成树；左右挥手让树转起来（从左扫到右约转一整圈，手停在最左/最右可连续转）。';
         setPixelRatio(1.25);
         camVideoLoop();
       });
@@ -698,6 +712,8 @@
     cam.on = false;
     cam.ready = false;
     cam.motion = 0; cam.hx = 0; cam.hy = 0; cam.tx = 0; cam.ty = 0;
+    SPIN.prev = null;
+    spinAng = 0;
     GEST.state = 'none'; GEST.cand = null; GEST.candN = 0; GEST.noHandT = 0; GEST.handSeen = false; GEST.retryT = 0;
     if (cam.video && cam.vfcHandle && cam.video.cancelVideoFrameCallback) {
       cam.video.cancelVideoFrameCallback(cam.vfcHandle);
@@ -821,23 +837,30 @@
     if (!best) {
       GEST.cand = null; GEST.candN = 0;
       cam.tx = 0; cam.ty = 0;
-      // 手举太高会落在识别区外：每 0.4 秒往上多看一眼
+      SPIN.prev = null;   // 手丢了就断掉旋转累计，重新出现时不误转一大圈
+      // 手举太高会落在识别区外：每 0.4 秒往上多看一眼，避免“跟不上手”
       if (!retry && now - GEST.retryT > 0.4) {
         GEST.retryT = now;
         camFrame(true);
         return;
       }
       if (GEST.noHandT > 1.2) GEST.state = 'none';   // 手离开后重置，下次抬手立刻响应
-      gestTip('没看到手 · 把手放到画面下半部：张开手掌散开，握拳聚拢');
+      gestTip('没看到手 · 把手放到画面下半部：张开手掌散开，握拳聚拢，左右挥手转树');
       return;
     }
 
     var bcx = sxs[best] / bestArea;
     var bcy = sys[best] / bestArea;
 
-    // 手的位置 → 树立刻跟着转（这是最直接的“跟手”反馈）
+    // 手的位置 → 树跟随
     cam.tx = Math.max(-1, Math.min(1, (bcx / w - 0.5) * 2));
     cam.ty = Math.max(-1, Math.min(1, (bcy / h - 0.5) * 2));
+
+    // 横向位移直接累加成旋转角：手从左扫到右 ≈ 转一整圈（2×π），可以无线转下去
+    if (SPIN.prev === null) SPIN.prev = cam.tx;
+    var dtx = cam.tx - SPIN.prev;
+    if (Math.abs(dtx) < 0.5) spinAng += dtx * Math.PI;   // tx 全程 2 单位 = 2π
+    SPIN.prev = cam.tx;
 
     var bboxW = maxx[best] - minx[best] + 1;
     var bboxH = maxy[best] - miny[best] + 1;
@@ -895,7 +918,8 @@
     var gName = want === 'open' ? '张开'
       : want === 'fist' ? '握拳'
       : GEST.state === 'open' ? '已散开' : GEST.state === 'fist' ? '已聚拢' : '待判定';
-    gestTip('识别：' + gName + '（' + s.toFixed(2) + '）· 张开手掌散开，握拳聚拢');
+    var deg = ((spinAng * 180 / Math.PI) % 360).toFixed(0);
+    gestTip('识别：' + gName + '（' + s.toFixed(2) + '）· 转角 ' + deg + '° · 左右挥手转树');
   }
 
   /* -------- 音乐：Web Audio 合成铃铛版 Jingle Bells -------- */
@@ -1053,6 +1077,8 @@
   document.addEventListener('keydown', function (e) {
     if (e.code === 'Space') { e.preventDefault(); burstToggle(); }
     else if (e.key === 'm' || e.key === 'M') { if (AUD.on) musicStop(); else musicStart(); }
+    else if (e.key === 'ArrowLeft') { spinAng -= 0.22; }
+    else if (e.key === 'ArrowRight') { spinAng += 0.22; }
   });
 
   window.addEventListener('resize', function () {
