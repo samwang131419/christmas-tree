@@ -41,6 +41,31 @@
     font-family:ui-monospace,Menlo,Consolas,monospace;
   }
 
+  .cam-btn{
+    position:fixed;left:20px;bottom:22px;z-index:5;
+    padding:10px 16px;border-radius:999px;
+    border:1px solid rgba(160,230,205,.32);
+    background:rgba(8,20,26,.62);color:#bfeee0;
+    font-size:13px;letter-spacing:.05em;cursor:pointer;
+    font-family:ui-monospace,Menlo,Consolas,monospace;
+    -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+    transition:background .25s,border-color .25s,color .25s;
+  }
+  .cam-btn:hover{background:rgba(14,34,40,.88);color:#eafff7;border-color:rgba(160,230,205,.62)}
+  .cam-view{
+    position:fixed;right:20px;bottom:22px;z-index:5;
+    width:132px;height:99px;border-radius:12px;
+    border:1px solid rgba(160,230,205,.26);background:#050b10;
+    opacity:0;transition:opacity .35s;pointer-events:none;
+  }
+  .cam-view.on{opacity:.6}
+  .cam-tip{
+    position:fixed;left:20px;bottom:64px;z-index:5;max-width:56vw;
+    font-size:12px;line-height:1.6;color:rgba(190,232,220,.72);
+    font-family:ui-monospace,Menlo,Consolas,monospace;
+    pointer-events:none;
+  }
+
   @media (prefers-reduced-motion: reduce){
     .overlay h1{animation:none}
   }
@@ -53,6 +78,10 @@
   <h1>Merry Christmas</h1>
   <div class="sub">圣诞快乐</div>
 </div>
+
+<button id="camBtn" class="cam-btn">📷 开启摄像头</button>
+<div id="camTip" class="cam-tip"></div>
+<canvas id="camView" class="cam-view" width="132" height="99"></canvas>
 
 <script>
 (function () {
@@ -277,7 +306,7 @@
       tw = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(time * p.sp + p.ph));
       size = p.r * p._s * 7.4 * (0.82 + tw * 0.34);
       if (size < 1) continue;
-      ctx.globalAlpha = Math.min(0.92, tw * p._depthA * 0.9);
+      ctx.globalAlpha = Math.min(1, tw * p._depthA * 0.9 * (1 + cam.motion * 0.85));
       ctx.drawImage(getSprite(p.c, true), p._x - size / 2, p._y - size / 2, size, size);
     }
     ctx.globalCompositeOperation = 'source-over';
@@ -356,8 +385,10 @@
     ctx.restore();
 
     // 投影 + 深度排序
-    var cosA = Math.cos(rot), sinA = Math.sin(rot);
-    var cosT = Math.cos(tiltY), sinT = Math.sin(tiltY);
+    var ang = rot + cam.hx * 1.2;
+    var tl = tiltY + cam.hy * 0.26;
+    var cosA = Math.cos(ang), sinA = Math.sin(ang);
+    var cosT = Math.cos(tl), sinT = Math.sin(tl);
     var cx = W / 2 + tiltX * W * 0.02;
     var cy = H * 0.505;
 
@@ -418,7 +449,8 @@
     var dt = lastT ? Math.min(0.05, t - lastT) : 0.016;
     lastT = t;
 
-    rot += dt * 0.34;
+    rot += dt * (0.34 + cam.motion * 6);
+    camFrame();
 
     tiltX += (tiltTargetX - tiltX) * 0.05;
     tiltY += (tiltTargetY - tiltY) * 0.05;
@@ -436,6 +468,135 @@
 
     draw(t);
     requestAnimationFrame(frame);
+  }
+
+  /* -------- 摄像头体感控制 -------- */
+  var cam = {
+    on: false, ready: false,
+    video: null, buf: null, bctx: null, prev: null,
+    motion: 0, hx: 0, hy: 0, tx: 0, ty: 0
+  };
+  var camBtn = document.getElementById('camBtn');
+  var camView = document.getElementById('camView');
+  var camTip = document.getElementById('camTip');
+  var camPrevCtx = camView ? camView.getContext('2d') : null;
+
+  (function camInit() {
+    var c = document.createElement('canvas');
+    c.width = 80; c.height = 60;
+    cam.buf = c;
+    cam.bctx = c.getContext('2d', { willReadFrequently: true });
+    cam.prev = new Float32Array(80 * 60);
+  })();
+
+  function camStart() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camTip.textContent = '当前环境拿不到摄像头。请用 https 链接打开（GitHub Pages 地址），本地 file:// 打开会被浏览器拦。';
+      return;
+    }
+    camTip.textContent = '正在请求摄像头权限…';
+    navigator.mediaDevices.getUserMedia({
+      video: { width: 640, height: 480, facingMode: 'user' },
+      audio: false
+    }).then(function (stream) {
+      var v = document.createElement('video');
+      v.srcObject = stream;
+      v.muted = true;
+      v.autoplay = true;
+      v.setAttribute('muted', '');
+      v.setAttribute('playsinline', '');
+      v.style.position = 'fixed';
+      v.style.opacity = '0';
+      v.style.pointerEvents = 'none';
+      v.style.width = '1px';
+      v.style.height = '1px';
+      document.body.appendChild(v);
+      cam.video = v;
+      return v.play().then(function () {
+        cam.on = true;
+        cam.ready = true;
+        camView.classList.add('on');
+        camBtn.textContent = '⏹ 关闭摄像头';
+        camTip.textContent = '左右移动手掌 → 树跟着转；上下移动 → 视角俯仰；动得越快 → 灯串越亮。';
+      });
+    }).catch(function (e) {
+      var n = (e && e.name) ? e.name : 'error';
+      camTip.textContent = '摄像头启动失败（' + n + '）。请允许摄像头权限，并且必须用 https 或 localhost 打开页面。';
+    });
+  }
+
+  function camStop() {
+    cam.on = false;
+    cam.ready = false;
+    cam.motion = 0; cam.hx = 0; cam.hy = 0; cam.tx = 0; cam.ty = 0;
+    if (cam.video) {
+      var st = cam.video.srcObject;
+      if (st && st.getTracks) { st.getTracks().forEach(function (t) { t.stop(); }); }
+      cam.video.srcObject = null;
+      if (cam.video.parentNode) cam.video.parentNode.removeChild(cam.video);
+      cam.video = null;
+    }
+    camView.classList.remove('on');
+    camBtn.textContent = '📷 开启摄像头';
+    camTip.textContent = '摄像头已关闭。';
+  }
+
+  if (camBtn) {
+    camBtn.addEventListener('click', function () {
+      if (cam.on) camStop(); else camStart();
+    });
+  }
+
+  function camFrame() {
+    if (!cam.on || !cam.ready || !cam.video || cam.video.readyState < 2) return;
+    var w = cam.buf.width, h = cam.buf.height, g = cam.bctx;
+
+    // 镜像绘制，符合"抬手往右树往右"的直觉
+    g.save();
+    g.translate(w, 0);
+    g.scale(-1, 1);
+    g.drawImage(cam.video, 0, 0, w, h);
+    g.restore();
+
+    var d;
+    try { d = g.getImageData(0, 0, w, h).data; }
+    catch (e) { return; }
+
+    var prev = cam.prev, n = w * h;
+    var sum = 0, sx = 0, sy = 0, cnt = 0;
+    for (var p = 0, i = 0; p < n; p++, i += 4) {
+      var lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      var diff = lum - prev[p];
+      prev[p] = lum;
+      if (diff > 16 || diff < -16) {
+        var a = diff < 0 ? -diff : diff;
+        sum += a; sx += (p % w) * a; sy += ((p / w) | 0) * a; cnt++;
+      }
+    }
+
+    var motion = Math.min(1, sum / (n * 26));
+    cam.motion += (motion - cam.motion) * 0.25;
+
+    if (cnt > 40 && sum > 0) {
+      cam.tx = (sx / sum / w - 0.5) * 2;
+      cam.ty = (sy / sum / h - 0.5) * 2;
+    } else {
+      cam.tx *= 0.93;
+      cam.ty *= 0.93;
+    }
+    cam.hx += (cam.tx - cam.hx) * 0.12;
+    cam.hy += (cam.ty - cam.hy) * 0.12;
+
+    // 预览 + 跟踪点
+    if (camPrevCtx) {
+      camPrevCtx.clearRect(0, 0, camView.width, camView.height);
+      camPrevCtx.drawImage(cam.buf, 0, 0, camView.width, camView.height);
+      camPrevCtx.fillStyle = 'rgba(120,255,205,.92)';
+      camPrevCtx.beginPath();
+      camPrevCtx.arc((cam.hx / 2 + 0.5) * camView.width,
+                     (cam.hy / 2 + 0.5) * camView.height, 4, 0, Math.PI * 2);
+      camPrevCtx.fill();
+    }
   }
 
   /* -------- 交互与生命周期 -------- */
