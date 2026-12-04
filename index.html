@@ -544,7 +544,7 @@
     lastT = t;
 
     rot += dt * (0.34 + cam.motion * 6);
-    camFrame();
+    if (!cam.rvfc) camFrame();   // 支持视频帧回调时，识别不走渲染循环
     if (cam.on && cam.ready && !GEST.handSeen) GEST.noHandT += dt;
     updateParticles(dt);
 
@@ -570,7 +570,8 @@
   var cam = {
     on: false, ready: false,
     video: null, buf: null, bctx: null, prev: null,
-    motion: 0, hx: 0, hy: 0, tx: 0, ty: 0
+    motion: 0, hx: 0, hy: 0, tx: 0, ty: 0,
+    rvfc: false, vfcHandle: 0
   };
 
   /* -------- 手势识别状态 -------- */
@@ -584,7 +585,7 @@
     minx: new Int16Array(512), maxx: new Int16Array(512),
     miny: new Int16Array(512), maxy: new Int16Array(512),
     maxComp: 500,
-    score: 0, sMin: 0.62, sMax: 1.02, range: 0,
+    score: 0, scoreS: 0, sMin: 0.62, sMax: 1.02, range: 0,
     cand: null, candT: 0, state: 'none',
     handSeen: false, noHandT: 0, lastT: 0
   };
@@ -610,7 +611,12 @@
     }
     camTip.textContent = '正在请求摄像头权限…';
     navigator.mediaDevices.getUserMedia({
-      video: { width: 640, height: 480, facingMode: 'user' },
+      video: {
+        width: { ideal: 320 },
+        height: { ideal: 240 },
+        frameRate: { ideal: 30, max: 30 },
+        facingMode: 'user'
+      },
       audio: false
     }).then(function (stream) {
       var v = document.createElement('video');
@@ -636,6 +642,7 @@
         camBtn.textContent = '⏹ 关闭摄像头';
         camBtn.classList.add('active');
         camTip.textContent = '把手举到镜头前（画面下半部）：张开手掌 → 树散开，握拳 → 重新聚成树。识别状态会显示在这行文字里。';
+        camVideoLoop();
       });
     }).catch(function (e) {
       var n = (e && e.name) ? e.name : 'error';
@@ -643,11 +650,30 @@
     });
   }
 
+  /* 识别挂在视频帧回调上：来一帧新画面算一次，不去抢渲染的帧 */
+  function camVideoLoop() {
+    cam.rvfc = false;
+    var v = cam.video;
+    if (!v || typeof v.requestVideoFrameCallback !== 'function') return;
+    cam.rvfc = true;
+    var step = function () {
+      if (!cam.on || !cam.video) { cam.rvfc = false; return; }
+      camFrame();
+      cam.vfcHandle = cam.video.requestVideoFrameCallback(step);
+    };
+    cam.vfcHandle = v.requestVideoFrameCallback(step);
+  }
+
   function camStop() {
     cam.on = false;
     cam.ready = false;
     cam.motion = 0; cam.hx = 0; cam.hy = 0; cam.tx = 0; cam.ty = 0;
     GEST.state = 'none'; GEST.cand = null; GEST.noHandT = 0; GEST.handSeen = false;
+    if (cam.video && cam.vfcHandle && cam.video.cancelVideoFrameCallback) {
+      cam.video.cancelVideoFrameCallback(cam.vfcHandle);
+    }
+    cam.vfcHandle = 0;
+    cam.rvfc = false;
     if (cam.video) {
       var st = cam.video.srcObject;
       if (st && st.getTracks) { st.getTracks().forEach(function (t) { t.stop(); }); }
@@ -676,9 +702,11 @@
   function camFrame() {
     if (!cam.on || !cam.ready || !cam.video || cam.video.readyState < 2) return;
     var tNow = performance.now();
-    if (tNow - GEST.lastT < 40) return;   // 识别限到 25fps，省 CPU
+    if (tNow - GEST.lastT < 28) return;    // 两次识别至少隔 28ms，避免重复算同一帧
     GEST.lastT = tNow;
     var w = cam.buf.width, h = cam.buf.height, g = cam.bctx;
+    var y0 = Math.floor(h * GEST.roiTop);
+    var roiH = h - y0;
 
     // 镜像绘制：抬右手，画面里也往右
     g.save();
@@ -687,21 +715,22 @@
     g.drawImage(cam.video, 0, 0, w, h);
     g.restore();
 
+    // 只读底部 ROI 这一块像素，不再整帧读回（这是之前卡顿的主因）
     var d;
-    try { d = g.getImageData(0, 0, w, h).data; }
+    try { d = g.getImageData(0, y0, w, roiH).data; }
     catch (e) { return; }
 
-    var y0 = Math.floor(h * GEST.roiTop);
     var mask = GEST.mask, labels = GEST.labels;
-    var i, x, y, row, idx, nb, cur, comp, sp, cx0, cy0;
+    var i, x, y, row, rrow, idx, nb, cur, comp, sp, cx0, cy0;
     mask.fill(0);
     labels.fill(0);
 
     // 1) 肤色掩码：RGB 经验规则，手掌和深色背景能分开
     for (y = y0; y < h; y++) {
       row = y * w;
+      rrow = (y - y0) * w * 4;
       for (x = 1; x < w - 1; x++) {
-        i = (row + x) * 4;
+        i = rrow + x * 4;
         var R = d[i], Gc = d[i + 1], Bc = d[i + 2];
         var mx = R > Gc ? (R > Bc ? R : Bc) : (Gc > Bc ? Gc : Bc);
         var mn = R < Gc ? (R < Bc ? R : Bc) : (Gc < Bc ? Gc : Bc);
@@ -743,21 +772,7 @@
       }
     }
 
-    // 3) 每块的最远点：张开的手指会让这个距离明显变大
-    for (y = y0; y < h; y++) {
-      row = y * w;
-      for (x = 1; x < w - 1; x++) {
-        idx = row + x;
-        var cid = labels[idx];
-        if (!cid) continue;
-        var ddx = x - sxs[cid] / areas[cid];
-        var ddy = y - sys[cid] / areas[cid];
-        var rr = Math.sqrt(ddx * ddx + ddy * ddy);
-        if (rr > rmaxs[cid]) rmaxs[cid] = rr;
-      }
-    }
-
-    // 4) 挑手：面积落在这个区间、且是最大的一块
+    // 3) 挑手：面积落在这个区间、且是最大的一块
     var best = 0, bestArea = 0, k, a;
     for (k = 1; k <= comp; k++) {
       a = areas[k];
@@ -770,24 +785,43 @@
 
     if (!best) {
       GEST.cand = null;
+      if (GEST.noHandT > 1.2) GEST.state = 'none';   // 手离开后重置，下次抬手立刻响应
       gestTip('没看到手 · 把手放到画面下半部：张开手掌散开，握拳聚拢');
       return;
     }
 
-    var cxN = (sxs[best] / bestArea) / w;
-    var cyN = (sys[best] / bestArea) / h;
+    var bcx = sxs[best] / bestArea;
+    var bcy = sys[best] / bestArea;
     var bboxW = maxx[best] - minx[best] + 1;
     var bboxH = maxy[best] - miny[best] + 1;
+
+    // 4) 最远点只在这块手的包围盒里找，省掉一次全 ROI 扫描
+    var rmax2 = 0, ddx, ddy, rr;
+    for (y = miny[best]; y <= maxy[best]; y++) {
+      row = y * w;
+      for (x = minx[best]; x <= maxx[best]; x++) {
+        if (labels[row + x] !== best) continue;
+        ddx = x - bcx;
+        ddy = y - bcy;
+        rr = ddx * ddx + ddy * ddy;
+        if (rr > rmax2) rmax2 = rr;
+      }
+    }
+    var rmax = Math.sqrt(rmax2);
+
     var fill = bestArea / (bboxW * bboxH);
-    var spread = rmaxs[best] / Math.sqrt(bestArea);
+    var spread = rmax / Math.sqrt(bestArea);
 
     // 5) 手势值：张开＝轮廓外扩、外接方框填充率低；握拳＝紧凑圆团
     var score = 0.62 * Math.min(1.9, spread) + 0.78 * (1 - Math.min(1, fill));
     GEST.score = score;
+    // 轻度平滑：抹掉单帧抖动，但只跟 35% 旧值，反应不会被拖慢
+    GEST.scoreS = GEST.scoreS ? GEST.scoreS * 0.35 + score * 0.65 : score;
+    var s = GEST.scoreS;
 
     // 自适应量程：把你实际做过的最小/最大值当作 0 和 1，不用手动校准
-    if (score < GEST.sMin) GEST.sMin += (score - GEST.sMin) * 0.35;
-    if (score > GEST.sMax) GEST.sMax += (score - GEST.sMax) * 0.35;
+    if (s < GEST.sMin) GEST.sMin += (s - GEST.sMin) * 0.35;
+    if (s > GEST.sMax) GEST.sMax += (s - GEST.sMax) * 0.35;
     GEST.sMin += (GEST.sMax - GEST.sMin) * 0.00002;   // 极慢回弹，防止量程塌缩
     GEST.range = GEST.sMax - GEST.sMin;
 
@@ -795,17 +829,17 @@
     var closeTh = GEST.sMin + GEST.range * 0.36;
     var want = null;
     if (GEST.range > 0.20) {
-      if (score > openTh) want = 'open';
-      else if (score < closeTh) want = 'fist';
+      if (s > openTh) want = 'open';
+      else if (s < closeTh) want = 'fist';
     }
 
-    // 6) 连续稳定 0.26 秒才动作，避免抖一下就乱闪
+    // 6) 连续稳定 0.16 秒就动作；聚拢途中再张开，也立刻重新散开
     if (want !== GEST.cand) {
       GEST.cand = want; GEST.candT = now;
-    } else if (want && now - GEST.candT > 0.26 && GEST.state !== want) {
+    } else if (want && now - GEST.candT > 0.16 && GEST.state !== want) {
       GEST.state = want;
       if (want === 'open') {
-        if (phase === 'idle') startScatter();
+        if (phase !== 'scatter') startScatter();
       } else {
         if (phase !== 'idle') startGather();
       }
@@ -815,7 +849,7 @@
     var gName = GEST.range <= 0.20 ? '校准中'
       : GEST.state === 'open' ? '张开 → 散开'
       : GEST.state === 'fist' ? '握拳 → 聚拢' : '待判定';
-    gestTip('识别：' + gName + '（' + score.toFixed(2) + '）· 张开手掌散开，握拳聚拢');
+    gestTip('识别：' + gName + '（' + s.toFixed(2) + '）· 张开手掌散开，握拳聚拢');
   }
 
   /* -------- 音乐：Web Audio 合成铃铛版 Jingle Bells -------- */
