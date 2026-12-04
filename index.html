@@ -71,7 +71,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div class="badge">CHRISTMAS TREE · v17.6 · b1204-noPreview</div>
+<div class="badge">CHRISTMAS TREE · v17.6 · b1204d-snap</div>
 <div class="overlay">
   <h1>Merry Christmas</h1>
   <div class="sub">圣诞快乐</div>
@@ -351,7 +351,7 @@
         startGather();
       }
     } else {
-      var k = 55, c = 9;
+      var k = 85, c = 11.5;   // 收回更快一些，手感更跟手
       for (i = 0; i < pts.length; i++) {
         p = pts[i];
         p.vx += (-p.ox * k - p.vx * c) * dt;
@@ -405,41 +405,51 @@
     ctx.globalCompositeOperation = 'source-over';
   }
 
+  /* 顶灯预渲染成一张精灵：避免每帧重建径向渐变 + 描路径 */
+  var starSprite = null;
+  function getStarSprite() {
+    if (starSprite) return starSprite;
+    var S = 256, c = document.createElement('canvas');
+    c.width = c.height = S;
+    var g = c.getContext('2d');
+    var mx = S / 2, my = S / 2, R = S * 0.11;
+
+    var glow = g.createRadialGradient(mx, my, 0, mx, my, S / 2);
+    glow.addColorStop(0, 'rgba(255,232,170,0.66)');
+    glow.addColorStop(0.14, 'rgba(255,196,96,0.30)');
+    glow.addColorStop(0.42, 'rgba(255,164,56,0.09)');
+    glow.addColorStop(1, 'rgba(255,150,40,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, S, S);
+
+    g.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var rad = (i % 2 === 0) ? R : R * 0.42;
+      var a = -Math.PI / 2 + i * Math.PI / 5;
+      var px = mx + Math.cos(a) * rad;
+      var py = my + Math.sin(a) * rad;
+      if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.closePath();
+    g.fillStyle = 'rgba(255,248,214,0.98)';
+    g.fill();
+
+    starSprite = c;
+    return c;
+  }
+
   function drawStar(time) {
     var sc = focal / camZ;
     var cx = W / 2;
     var cy = H * 0.505 - (treeH * 0.5) * sc - 6;
     var pulse = 0.86 + 0.14 * Math.sin(time * 2.1);
-    var R = treeH * 0.05 * pulse;
+    var size = treeH * 0.46 * pulse;   // 精灵里星体直径占 0.22，整体缩放即可
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-
-    // 光晕
-    var glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 4.6);
-    glow.addColorStop(0, 'rgba(255,232,170,0.62)');
-    glow.addColorStop(0.22, 'rgba(255,196,96,0.26)');
-    glow.addColorStop(0.58, 'rgba(255,164,56,0.08)');
-    glow.addColorStop(1, 'rgba(255,150,40,0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * 4.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 星形
     ctx.translate(cx, cy);
     ctx.rotate(time * 0.25);
-    ctx.beginPath();
-    for (var i = 0; i < 10; i++) {
-      var rad = (i % 2 === 0) ? R : R * 0.42;
-      var a = -Math.PI / 2 + i * Math.PI / 5;
-      var px = Math.cos(a) * rad;
-      var py = Math.sin(a) * rad;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(255,248,214,0.98)';
-    ctx.fill();
+    ctx.drawImage(getStarSprite(), -size / 2, -size / 2, size, size);
     ctx.restore();
   }
 
@@ -478,8 +488,8 @@
     ctx.restore();
 
     // 投影 + 深度排序
-    var ang = rot + cam.hx * 1.2;
-    var tl = tiltY + cam.hy * 0.26;
+    var ang = rot + cam.hx * 0.55;
+    var tl = tiltY + cam.hy * 0.18;
     var cosA = Math.cos(ang), sinA = Math.sin(ang);
     var cosT = Math.cos(tl), sinT = Math.sin(tl);
     var cx = W / 2 + tiltX * W * 0.02;
@@ -544,6 +554,9 @@
     lastT = t;
 
     rot += dt * (0.34 + cam.motion * 6);
+    // 手在画面里的位置直接带动树转，做一点插值避免抖动
+    cam.hx += (cam.tx - cam.hx) * Math.min(1, dt * 14);
+    cam.hy += (cam.ty - cam.hy) * Math.min(1, dt * 14);
     if (!cam.rvfc) camFrame();   // 支持视频帧回调时，识别不走渲染循环
     if (cam.on && cam.ready && !GEST.handSeen) GEST.noHandT += dt;
     updateParticles(dt);
@@ -587,7 +600,7 @@
     maxComp: 500,
     score: 0, scoreS: 0, sMin: 0.62, sMax: 1.02, range: 0,
     cand: null, candT: 0, state: 'none',
-    handSeen: false, noHandT: 0, lastT: 0
+    handSeen: false, noHandT: 0, lastT: 0, retryT: 0
   };
   var camBtn = document.getElementById('camBtn');
   var camTip = document.getElementById('camTip');
@@ -641,7 +654,7 @@
         cam.ready = true;
         camBtn.textContent = '⏹ 关闭摄像头';
         camBtn.classList.add('active');
-        camTip.textContent = '把手举到镜头前（画面下半部）：张开手掌 → 树散开，握拳 → 重新聚成树。识别状态会显示在这行文字里。';
+        camTip.textContent = '把手举到镜头前（画面下半部）：张开手掌 → 树散开，握拳 → 重新聚成树；手左右移动，树会跟着转。';
         camVideoLoop();
       });
     }).catch(function (e) {
@@ -668,7 +681,7 @@
     cam.on = false;
     cam.ready = false;
     cam.motion = 0; cam.hx = 0; cam.hy = 0; cam.tx = 0; cam.ty = 0;
-    GEST.state = 'none'; GEST.cand = null; GEST.noHandT = 0; GEST.handSeen = false;
+    GEST.state = 'none'; GEST.cand = null; GEST.noHandT = 0; GEST.handSeen = false; GEST.retryT = 0;
     if (cam.video && cam.vfcHandle && cam.video.cancelVideoFrameCallback) {
       cam.video.cancelVideoFrameCallback(cam.vfcHandle);
     }
@@ -699,13 +712,15 @@
     camTip.textContent = text;
   }
 
-  function camFrame() {
+  function camFrame(retry) {
     if (!cam.on || !cam.ready || !cam.video || cam.video.readyState < 2) return;
     var tNow = performance.now();
-    if (tNow - GEST.lastT < 28) return;    // 两次识别至少隔 28ms，避免重复算同一帧
-    GEST.lastT = tNow;
+    if (!retry) {
+      if (tNow - GEST.lastT < 16) return;   // 跟镜头帧率走，基本不丢帧
+      GEST.lastT = tNow;
+    }
     var w = cam.buf.width, h = cam.buf.height, g = cam.bctx;
-    var y0 = Math.floor(h * GEST.roiTop);
+    var y0 = Math.floor(h * (retry ? 0.24 : GEST.roiTop));
     var roiH = h - y0;
 
     // 镜像绘制：抬右手，画面里也往右
@@ -785,13 +800,22 @@
 
     if (!best) {
       GEST.cand = null;
+      cam.tx = 0; cam.ty = 0;
+      // 手举太高会落在识别区外：每 0.4 秒往下多看一眼，避免“跟不上手”
+      if (!retry && now - GEST.retryT > 0.4) {
+        GEST.retryT = now;
+        camFrame(true);
+        return;
+      }
       if (GEST.noHandT > 1.2) GEST.state = 'none';   // 手离开后重置，下次抬手立刻响应
       gestTip('没看到手 · 把手放到画面下半部：张开手掌散开，握拳聚拢');
       return;
     }
 
-    var bcx = sxs[best] / bestArea;
-    var bcy = sys[best] / bestArea;
+    // 手的位置 → 树立刻跟着转（这是最直接的“跟手”反馈）
+    cam.tx = Math.max(-1, Math.min(1, (bcx / w - 0.5) * 2));
+    cam.ty = Math.max(-1, Math.min(1, (bcy / h - 0.5) * 2));
+
     var bboxW = maxx[best] - minx[best] + 1;
     var bboxH = maxy[best] - miny[best] + 1;
 
@@ -833,10 +857,10 @@
       else if (s < closeTh) want = 'fist';
     }
 
-    // 6) 连续稳定 0.16 秒就动作；聚拢途中再张开，也立刻重新散开
+    // 6) 连续稳定 0.10 秒就动作；聚拢途中再张开，也立刻重新散开
     if (want !== GEST.cand) {
       GEST.cand = want; GEST.candT = now;
-    } else if (want && now - GEST.candT > 0.16 && GEST.state !== want) {
+    } else if (want && now - GEST.candT > 0.10 && GEST.state !== want) {
       GEST.state = want;
       if (want === 'open') {
         if (phase !== 'scatter') startScatter();
